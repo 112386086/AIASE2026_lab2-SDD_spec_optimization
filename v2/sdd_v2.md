@@ -1,16 +1,3 @@
-
-
-
-你好。看到你採用了 **SDD（Spec-Driven Development，規格驅動開發）** 的方法論來規劃這個專案，我感到非常欣慰。在我們實驗室，無論是開發 5G/6G 系統模擬器還是輕量級的資料收集工具，我都嚴格要求學生在撰寫任何一行程式碼之前，必須先產出結構嚴謹的 SDD。這不僅能大幅降低語意模糊（Semantic Ambiguity），更是確保軟體架構具備高擴充性（Extensibility）與強健性（Robustness）的基石。
-
-針對你的需求，我已將你提供的草稿進行了學術與工程級別的潤飾（Polishing）與邏輯最佳化。這份 SDD 充分融入了**物件導向設計（OOP）**、**併發處理（Concurrency）**以及**容錯機制（Fault Tolerance）**的考量。
-
-以下為為你量身打造的 SDD 文件：
-
----
-
-### [Revised Text]
-
 # Software Design Document (SDD) - CryptoCheck CLI
 
 ## 1. 專案概覽（Project Overview）
