@@ -3,7 +3,7 @@
 ## 1. 專案概覽（Project Overview）
 
 *   **程式名稱：** CryptoCheck CLI (`cryptocheck.py`)
-*   **版本：** v1.0
+*   **版本：** v2.0
 *   **一句話描述（Elevator Pitch）：** 一款基於 Python 的輕量級命令列工具，透過併發請求（Concurrent Requests）與智慧容錯機制，即時從 Binance、MEXC、OKX、Pionex 獲取 BTC, ETH, BNB, TRUMP 等加密貨幣對 USDT/USDC 的最新報價。
 *   **目標使用者：**
     *   **加密貨幣投資者：** 需快速、跨交易所比對特定交易對（包含迷因幣）最新價格與流動性狀態的使用者。
@@ -17,17 +17,17 @@
         requests==2.31.0
         colorama==0.4.6  # 用於終端機表格的顏色輸出（成功：綠色 / 失敗：紅色 / 警告：黃色）
         ```
-*   **架構與擴充性設計（Architectural & Extensibility Design）：**
+*   **Architectural & Extensibility Design：**
     1.  **多型與標準化 (Polymorphism & Normalization)：** 實作抽象基礎類別 `BaseExchange`，強制子類別實作 `normalize_symbol(base, quote)` 方法。例如將 `BTC` 與 `USDT` 轉換為 Binance 的 `BTCUSDT`、OKX 的 `BTC-USDT` 或 MEXC 的 `BTC_USDT`。
-    2.  **高可用性與容錯 (High Availability & Fallback)：** 針對公開 REST API 實作 Base URL 切換機制（例如 Binance 的 `api.binance.com`, `api1.binance.com`）。當主節點 Timeout 時，自動重試備用節點。
+    2.  **High Availability & Fallback：** 針對公開 REST API 實作 Base URL 切換機制（例如 Binance 的 `api.binance.com`, `api1.binance.com`）。當主節點 Timeout 時，自動重試備用節點。
     3.  **迷因幣邊界處理 (Meme Coin Edge Cases)：** 針對 TRUMP 等可能未在所有交易所上架的幣種，具備優雅的錯誤處理（Error Handling），將狀態標記為 `Not Listed` 而非拋出系統例外。
-    4.  **併發請求與速率控制 (Concurrency & Rate Limiting)：** 採用 `concurrent.futures.ThreadPoolExecutor` 平行發送 HTTP 請求以極大化 I/O 吞吐量。同時，為避免觸發交易所的 API 速率限制（Rate Limits），系統將實作**併發上限控制（Concurrency Capping）**，將執行緒池的 `max_workers` 限制在安全範圍（如 5-10），確保在大量查詢時既能保持高效，又不會被伺服器封鎖。
+    4.  **Concurrency & Rate Limiting：** 採用 `concurrent.futures.ThreadPoolExecutor` 平行發送 HTTP 請求以極大化 I/O 吞吐量。同時，為避免觸發交易所的 API 速率限制（Rate Limits），系統將實作**併發上限控制（Concurrency Capping）**，將執行緒池的 `max_workers` 限制在安全範圍（如 5-10），確保在大量查詢時既能保持高效，又不會被伺服器封鎖。
 
 ---
 
 ## 2. CLI 介面規格（Interface Specification）
 
-採用標準 POSIX 風格的命令列設計。
+Command-line interface follows standard POSIX conventions.
 
 ### `python cryptocheck.py [options]`
 
@@ -36,9 +36,11 @@
 | `-b`, `--base` | String | `BTC,ETH,BNB,TRUMP` | 欲查詢的基礎幣種（Base Coin），以逗號分隔 | `-b BTC,SOL,TRUMP` |
 | `-q`, `--quote` | String | `USDT,USDC` | 欲查詢的計價幣種（Quote Coin），以逗號分隔 | `-q USDT,FDUSD` |
 | `-e`, `--exchange`| String | `Binance,OKX,MEXC,Pionex` | 欲查詢的交易所，以逗號分隔 | `-e Binance,OKX` |
-| `-o`, `--output` | String | `table` | 輸出格式：`table`, `json`, `csv` | `-o json` |
+| `-o`, `--output` | String | `table` | output format: `table`, `json`, `csv` | `-o json` |
 | `-v`, `--verbose` | Flag | `False` | 啟用詳細日誌（輸出 API 切換與錯誤細節至 stderr） | `-v` |
 | `-h`, `--help` | Flag | N/A | 顯示說明文件與可用參數 | `-h` |
+| `-w`, `--watch`| Flag | `False` | 啟用 daemon mode: according to --interval 設定的週期，持續發起 Polling 並刷新終端機輸出，直到接收到中斷訊號（`SIGINT`）| `-w` |
+| `-i`, `--interval`| Integer | 10 | Polling interval in daemon mode, only valid at when -watch is active, 為避免觸發交易所 API 速率限制，系統強制最低下限為 1 秒。| `-i 15`
 
 ---
 
@@ -57,6 +59,19 @@
 | `status` | String | 狀態碼：`ok`, `not_listed`, `timeout`, `error` | 否 | `pending` |
 | `latency_ms`| Integer | API 回應延遲（毫秒） | 否 | `0` |
 
+### `SpreadAnalysis` (DataClass) - *[v2.0 新增]*
+Used to encapsulate cross-exchange spread analysis results.
+
+| 欄位名稱 | 型別 | 說明 |
+|---|---|---|
+| `pair` | String | 交易對名稱（如 BTC/USDT） |
+| `max_exchange` | String | 最高價來源交易所 |
+| `max_price` | Float | 最高價格 |
+| `min_exchange` | String | 最低價來源交易所 |
+| `min_price` | Float | 最低價格 |
+| `abs_spread` | Float | 絕對價差 (max - min) |
+| `rel_spread_pct`| Float | 相對價差百分比 ((abs / min) * 100) |
+
 ---
 
 ## 4. 模組架構（Module Design）
@@ -72,6 +87,17 @@ classDiagram
         +format_output(results: List[CryptoResult])
     }
     
+    class SpreadAnalyzer {
+        +analyze_spreads(results: List[CryptoResult]) List[SpreadAnalysis]
+        +format_summary() str
+    }
+
+    class CSVLogger {
+        +open(path: str)
+        +append_results(results: List[CryptoResult], timestamp: datetime)
+        +close()
+    }
+
     class CryptoFetcher {
         -exchanges: List[BaseExchange]
         +fetch_all(bases, quotes) List[CryptoResult]
@@ -101,16 +127,33 @@ classDiagram
         +parse_response(data) float
     }
 
+    class BybitExchange {
+        +normalize_symbol(base, quote) str
+        +parse_response(data) float
+    }
+
+    CryptoCheckCLI --> SpreadAnalyzer : Uses
+    CryptoCheckCLI --> CSVLogger : Uses
     CryptoCheckCLI --> CryptoFetcher : Orchestrates
     CryptoFetcher --> BaseExchange : Uses ThreadPoolExecutor
     BaseExchange <|-- BinanceExchange : Inherits
     BaseExchange <|-- OKXExchange : Inherits
     BaseExchange <|-- MEXCExchange : Inherits
+    BaseExchange <|-- BybitExchange : Inherits
 ```
 *(註：PionexExchange 亦繼承自 BaseExchange，圖中省略以保持簡潔)*
 
 > **`CryptoFetcher` 模組規格：**
 > 負責調度所有交易所的 API 請求。內部必須實例化 `ThreadPoolExecutor`，並將 `max_workers` 參數預設為 `5`（可依據實際測試調整）。此設計旨在限制瞬間發出的 TCP 連線數，作為應用層級的基礎速率限制（Rate Limiting）手段。
+
+> **Lifecycle & Refresh Strategy of CLI(command line)：**
+> 當啟用 `--watch` 模式時，`CryptoCheckCLI.run()` 將從 Single-shot 轉變為 Event Loop。
+> 1. **Graceful Shutdown:** main loop 必須由 `try...except KeyboardInterrupt` 包覆。當捕捉到 `Ctrl+C`(`SIGINT`) 時，系統應攔截 Traceback，安全釋放 `ThreadPoolExecutor` 資源，並於 stdout 印出 `[Info] Monitoring stopped by user.` 後以退出碼 `0` 結束。
+> 2. **Display Refresh Strategy:** 
+>    - **Table 格式:** 每次輪詢前，應利用跨平台清空指令（如 `os.system('cls' if os.name == 'nt' else 'clear')`）或 ANSI Escape Codes 重置終端機游標，以減輕（mitigate）畫面閃爍（Flickering）並避免輸出過度冗長。
+>    - **JSON 格式:** 若在監控模式下持續輸出 JSON，應採用 **JSON Lines (JSONL)** 格式（即每行一個獨立的 JSON 物件），而非破壞標準 JSON 的陣列結構，以利後續資料流（Data Stream）的解析與追加（Append）。
+>    - **CSV 格式:** 採追加模式（Append Mode），且僅在檔案初始化或首次輸出時寫入標頭列（Header Row）。
+> 3. **Idempotent I/O Operations:** 針對 `--log-file` 的 CSV 寫入，需具備冪等性（Idempotence）的標頭寫入邏輯——僅在檔案不存在或大小為 0 時寫入 Header，後續皆採 Append 模式。若目標目錄不存在，應遵循 Fail-fast 原則於啟動前拒絕執行。
 
 ### 4.2 模組互動時序圖（Sequence Diagram）
 ```mermaid
@@ -171,8 +214,18 @@ sequenceDiagram
     CLI-->>User: 終端機輸出 (Table / JSON / CSV)
     
 ```
+### 4.3 Adapter Pattern & Data Normalization
+
+由於各家加密貨幣交易所缺乏統一的 API 標準，本系統在 `BaseExchange` 的子類別中實作了 Adapter Pattern，以隔離外部 API 的變動性。
+
+1. **Field Normalization:**
+   各交易所對於「最新成交價」的 JSON 鍵值命名不一（例如：Binance 使用 `price`，OKX 使用 `last`，Pionex 使用 `close`）。子類別的 `parse_price()` 方法必須負責將這些異質資料萃取並轉型為標準的 `String` 格式。
+2. **Business Logic Error Mapping:**
+   系統定義了標準狀態碼 `not_listed` 來表示交易對未上架。然而，各交易所的表現形式不同：
+   * **HTTP 狀態碼層級:** Binance 與 MEXC 在找不到幣種時會回傳 HTTP 404/400，此類錯誤由 `BaseExchange.request_with_fallback()` 統一攔截並映射為 `not_listed`。
+   * **Application Payload:** Bybit 與 Pionex 即使找不到幣種，仍會回傳 HTTP 200 OK。此時必須由子類別的 `parse_price()` 檢查 JSON 內容（如 Bybit 的 `retCode != 0` 或 Pionex 的 `result == false`），並主動拋出 `ValueError("not_listed")`。父類別的 `fetch_price()` 會捕捉此特定例外，並正確標記狀態，避免誤判為一般的 `parse_error`。
 ---
-## 5. 錯誤處理規格（Error Handling）
+## 5. Error Handling
 
 | 情境 (Scenario) | 觸發條件 | 預期行為 (Expected Behavior) | 狀態標記 (Status) | 退出碼 (Exit Code) |
 |---|---|---|---|---|
@@ -182,10 +235,14 @@ sequenceDiagram
 | **API 格式變更** | JSON 解析失敗 (`KeyError`) | 捕捉 `Exception`，避免程式崩潰，於 verbose 模式輸出 traceback。 | `parse_error` | 1 (部分失敗) |
 | **參數輸入錯誤** | 使用者輸入不支援的交易所名稱 | CLI 解析階段即攔截，提示可用選項。 | N/A | 2 (CLI 錯誤) |
 | **觸發速率限制 (Rate Limited)** | API 回傳 HTTP 429 (Too Many Requests) 或 418 (I'm a teapot) | 捕捉特定 HTTP 狀態碼。若實作進階功能，可讀取 `Retry-After` Header 進行指數退避（Exponential Backoff）重試；若無，則記錄警告並標記該次查詢失敗。 | `rate_limited` | 1 (部分失敗) |
+| **監控模式頻率過高** | 使用者設定 `--interval < 1` | 於 CLI 參數解析階段即刻攔截（Fail-fast），提示 `Interval must be at least 1 second.`。 | N/A | 2 (CLI 錯誤) |
+| **使用者主動中斷** | 在 `--watch` 模式下按下 `Ctrl+C` (`SIGINT`) | 捕捉 `KeyboardInterrupt`，orchestrate a safe shutdown of the thread pool，avoid to print Python Traceback，並輸出友善提示。 | N/A | 0 (正常結束) |
+| **監控中觸發速率限制** | `--watch` 模式下因長時間輪詢導致 HTTP 429 | 嚴格遵守 `max_workers` 限制。單次任務標記為 `rate_limited`，主迴圈不崩潰，並於下一個 interval 繼續嘗試。 | `rate_limited` | 0 (迴圈持續運行) |
+
 
 ---
 
-## 6. 測試案例（Test Cases）
+## 6. Test Cases
 
 | # | 測試情境 | 輸入指令 | 預期輸出 | 通過條件 |
 |---|---|---|---|---|
@@ -194,6 +251,8 @@ sequenceDiagram
 | 3 | **迷因幣未上架測試** | `python cryptocheck.py -b TRUMP -e Binance` | 表格中 Binance 的 TRUMP 交易對狀態顯示為 `not_listed` 或 `✗`。 | 程式不崩潰，退出碼 `0`，狀態正確標示。 |
 | 4 | **JSON 輸出整合** | `python cryptocheck.py -b BTC -o json` | 輸出標準 JSON 格式字串，包含 `results` 與 `summary`。 | 可被 `jq` 工具成功解析，退出碼 `0`。 |
 | 5 | **無效交易所防呆** | `python cryptocheck.py -e FakeDEX` | 終端機顯示錯誤提示：`invalid choice: 'FakeDEX'`。 | 退出碼 `2`，程式在發送任何網路請求前終止。 |
+| 6 | **監控模式非法間隔** | `python cryptocheck.py -w --interval 0.5` | 終端機顯示錯誤提示：`error: argument -i/--interval: minimum value is 1`。 | 退出碼 `2`，程式在發送任何網路請求前終止。 |
+| 7 | **監控模式優雅中斷** | `python cryptocheck.py -w -i 5` (執行後按 `Ctrl+C`) | 畫面刷新至少一次後，捕捉到中斷訊號，印出 `Monitoring stopped by user.` 並返回命令提示字元。 | 退出碼 `0`，無 `KeyboardInterrupt` 錯誤堆疊印出。 |
 
 
 
