@@ -2,7 +2,7 @@
 """
 CryptoCheck CLI - v2.0
 A lightweight, concurrent CLI tool to fetch real-time crypto prices across multiple exchanges.
-Features: Polling (Watch mode), Spread Analysis, CSV Logging, and Bybit support.
+Features: Watch mode, Spread Analysis, CSV/SQLite Logging, Desktop Alerts, TUI, and Bybit support.
 """
 
 import argparse
@@ -22,9 +22,11 @@ from colorama import init, Fore, Style
 # Initialize colorama for cross-platform colored terminal output
 init(autoreset=True)
 
+# ==========================================
+# 1. Data Models
+# ==========================================
 @dataclass
 class CryptoResult:
-    """Data model for a single API query result."""
     exchange: str
     base_coin: str
     quote_coin: str
@@ -44,9 +46,11 @@ class SpreadAnalysis:
     abs_spread: float
     rel_spread_pct: float
 
-
+# ==========================================
+# 2. SRP Modules (Analyzer, Loggers, Alerts, UI)
+# ==========================================
 class SpreadAnalyzer:
-    """v2.0: Encapsulates spread calculation logic (SRP)."""
+    """v2.0: Encapsulates spread calculation logic."""
     def analyze_spreads(self, results: List[CryptoResult]) -> List[SpreadAnalysis]:
         grouped = {}
         for r in results:
@@ -82,9 +86,13 @@ class SpreadAnalyzer:
                          f"High: {s.max_exchange} ({s.max_price}) | Low: {s.min_exchange} ({s.min_price})")
         return "\n".join(lines)
 
+class BaseLogger:
+    """v2.0: Interface for Data Persistence."""
+    def open(self, path: str): pass
+    def append_results(self, results: List[CryptoResult], timestamp: str): pass
+    def close(self): pass
 
-class CSVLogger:
-    """v2.0: Encapsulates CSV logging logic with idempotence (SRP)."""
+class CSVLogger(BaseLogger):
     def __init__(self):
         self.file = None
         self.writer = None
@@ -97,30 +105,121 @@ class CSVLogger:
             self.writer.writerow(["timestamp", "exchange", "base_coin", "quote_coin", "symbol", "price", "status", "latency_ms"])
 
     def append_results(self, results: List[CryptoResult], timestamp: str):
-        if not self.writer:
-            return
+        if not self.writer: return
         for r in results:
             self.writer.writerow([timestamp, r.exchange, r.base_coin, r.quote_coin, r.symbol, r.price, r.status, r.latency_ms])
-        self.file.flush()  # Ensure data is written to disk immediately
+        self.file.flush()
 
     def close(self):
-        if self.file:
-            self.file.close()
+        if self.file: self.file.close()
 
+class SQLiteLogger(BaseLogger):
+    """v2.0: SQLite Database Logger."""
+    def __init__(self):
+        self.conn = None
 
+    def open(self, path: str):
+        import sqlite3 # Built-in library
+        db_path = path.replace("sqlite:///", "")
+        self.conn = sqlite3.connect(db_path)
+        cursor = self.conn.cursor()
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS crypto_prices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT, exchange TEXT, base_coin TEXT, quote_coin TEXT,
+                symbol TEXT, price TEXT, status TEXT, latency_ms INTEGER
+            )
+        ''')
+        self.conn.commit()
+
+    def append_results(self, results: List[CryptoResult], timestamp: str):
+        if not self.conn: return
+        cursor = self.conn.cursor()
+        for r in results:
+            cursor.execute('''
+                INSERT INTO crypto_prices (timestamp, exchange, base_coin, quote_coin, symbol, price, status, latency_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (timestamp, r.exchange, r.base_coin, r.quote_coin, r.symbol, r.price, r.status, r.latency_ms))
+        self.conn.commit()
+
+    def close(self):
+        if self.conn: self.conn.close()
+
+class AlertManager:
+    """v2.0: Desktop Notification Manager with Defensive Import."""
+    def __init__(self, max_alerts: int = 5):
+        self.alert_count = 0
+        self.max_alerts = max_alerts
+        self.notified_pairs = set()
+
+    def check_and_notify(self, results: List[CryptoResult], threshold: float):
+        if self.alert_count >= self.max_alerts:
+            return
+
+        try:
+            from plyer import notification
+        except ImportError:
+            print(f"{Fore.RED}Error: Missing optional dependency. Please run 'pip install plyer' to use --alert{Style.RESET_ALL}", file=sys.stderr)
+            sys.exit(2)
+
+        for r in results:
+            if r.status == "ok" and float(r.price) < threshold:
+                alert_key = f"{r.exchange}-{r.symbol}"
+                if alert_key not in self.notified_pairs:
+                    notification.notify(
+                        title="CryptoCheck Alert",
+                        message=f"{r.symbol} on {r.exchange} dropped to {r.price}!",
+                        app_name="CryptoCheck CLI",
+                        timeout=5
+                    )
+                    self.notified_pairs.add(alert_key)
+                    self.alert_count += 1
+                    if self.alert_count >= self.max_alerts:
+                        break
+
+class TextualUI:
+    """v2.0: TUI Wrapper with Defensive Import."""
+    @staticmethod
+    def run_dashboard(fetcher, bases, quotes, interval):
+        try:
+            from textual.app import App, ComposeResult
+            from textual.widgets import DataTable, Header, Footer
+        except ImportError:
+            print(f"{Fore.RED}Error: Missing optional dependency. Please run 'pip install textual' to use --tui{Style.RESET_ALL}", file=sys.stderr)
+            sys.exit(2)
+
+        class CryptoApp(App):
+            BINDINGS = [("q", "quit", "Quit")]
+            
+            def compose(self) -> ComposeResult:
+                yield Header()
+                yield DataTable()
+                yield Footer()
+                
+            def on_mount(self) -> None:
+                self.table = self.query_one(DataTable)
+                self.table.add_columns("Exchange", "Pair", "Price", "Status", "Latency")
+                self.update_data()
+                self.set_interval(interval, self.update_data)
+
+            def update_data(self) -> None:
+                self.table.clear()
+                results = fetcher.fetch_all(bases, quotes, False)
+                for r in results:
+                    self.table.add_row(r.exchange, f"{r.base_coin}/{r.quote_coin}", r.price, r.status, f"{r.latency_ms}ms")
+        
+        CryptoApp().run()
+
+# ==========================================
+# 3. Exchange Adapters & Fetcher (v1.0 Core)
+# ==========================================
 class BaseExchange:
-    """Abstract base class for cryptocurrency exchanges."""
     name: str = "Base"
     base_urls: List[str] = []
 
-    def normalize_symbol(self, base: str, quote: str) -> str:
-        raise NotImplementedError("Subclasses must implement normalize_symbol()")
-
-    def get_endpoint(self, symbol: str) -> str:
-        raise NotImplementedError("Subclasses must implement get_endpoint()")
-
-    def parse_price(self, data: dict) -> str:
-        raise NotImplementedError("Subclasses must implement parse_price()")
+    def normalize_symbol(self, base: str, quote: str) -> str: raise NotImplementedError()
+    def get_endpoint(self, symbol: str) -> str: raise NotImplementedError()
+    def parse_price(self, data: dict) -> str: raise NotImplementedError()
 
     def request_with_fallback(self, endpoint: str, verbose: bool = False) -> Dict:
         last_exception = None
@@ -128,167 +227,98 @@ class BaseExchange:
             url = f"{base_url}{endpoint}"
             start_time = time.perf_counter()
             try:
-                if verbose:
-                    print(f"[INFO] {self.name} requesting: {url}", file=sys.stderr)
-                
+                if verbose: print(f"[INFO] {self.name} requesting: {url}", file=sys.stderr)
                 response = requests.get(url, timeout=3)
                 latency = int((time.perf_counter() - start_time) * 1000)
                 
-                if response.status_code in (429, 418):
-                    return {"error": "rate_limited", "latency": latency}
-                if response.status_code in (404, 400):
-                    return {"error": "not_listed", "latency": latency}
+                if response.status_code in (429, 418): return {"error": "rate_limited", "latency": latency}
+                if response.status_code in (404, 400): return {"error": "not_listed", "latency": latency}
                 
                 response.raise_for_status()
                 return {"data": response.json(), "latency": latency, "error": None}
-                
             except requests.exceptions.RequestException as e:
                 last_exception = e
-                if verbose:
-                    print(f"[WARN] {self.name} {base_url} failed: {e}. Trying next...", file=sys.stderr)
+                if verbose: print(f"[WARN] {self.name} {base_url} failed: {e}. Trying next...", file=sys.stderr)
                 continue
-                
         return {"error": "timeout", "latency": 0, "details": str(last_exception)}
 
     def fetch_price(self, base: str, quote: str, verbose: bool = False) -> CryptoResult:
         symbol = self.normalize_symbol(base, quote)
         endpoint = self.get_endpoint(symbol)
         result = CryptoResult(exchange=self.name, base_coin=base, quote_coin=quote, symbol=symbol)
-        
         try:
             res = self.request_with_fallback(endpoint, verbose)
             result.latency_ms = res.get("latency", 0)
-            
             if res.get("error"):
                 result.status = res["error"]
             else:
                 result.price = self.parse_price(res["data"])
                 result.status = "ok"
-                
         except ValueError as ve:
-            # v2.0: Handle specific business logic errors mapped from Adapter
-            if str(ve) == "not_listed":
-                result.status = "not_listed"
-            else:
-                result.status = "parse_error"
-                if verbose: print(f"[ERROR] {self.name} parse error for {symbol}: {ve}", file=sys.stderr)
-        except Exception as e:
+            if str(ve) == "not_listed": result.status = "not_listed"
+            else: result.status = "parse_error"
+        except Exception:
             result.status = "parse_error"
-            if verbose: print(f"[ERROR] {self.name} parse error for {symbol}: {e}", file=sys.stderr)
-                
         return result
-
 
 class BinanceExchange(BaseExchange):
     name = "Binance"
-    base_urls = ["https://api.binance.com", "https://api1.binance.com", "https://api2.binance.com"]
-
-    def normalize_symbol(self, base: str, quote: str) -> str:
-        return f"{base}{quote}"
-
-    def get_endpoint(self, symbol: str) -> str:
-        return f"/api/v3/ticker/price?symbol={symbol}"
-
-    def parse_price(self, data: dict) -> str:
-        return str(float(data["price"]))
-
+    base_urls = ["https://api.binance.com", "https://api1.binance.com"]
+    def normalize_symbol(self, base: str, quote: str) -> str: return f"{base}{quote}"
+    def get_endpoint(self, symbol: str) -> str: return f"/api/v3/ticker/price?symbol={symbol}"
+    def parse_price(self, data: dict) -> str: return str(float(data["price"]))
 
 class OKXExchange(BaseExchange):
     name = "OKX"
     base_urls = ["https://www.okx.com", "https://aws.okx.com"]
-
-    def normalize_symbol(self, base: str, quote: str) -> str:
-        return f"{base}-{quote}"
-
-    def get_endpoint(self, symbol: str) -> str:
-        return f"/api/v5/market/ticker?instId={symbol}"
-
+    def normalize_symbol(self, base: str, quote: str) -> str: return f"{base}-{quote}"
+    def get_endpoint(self, symbol: str) -> str: return f"/api/v5/market/ticker?instId={symbol}"
     def parse_price(self, data: dict) -> str:
-        if data.get("code") != "0" or not data.get("data"):
-            raise ValueError("Invalid OKX response")
+        if data.get("code") != "0" or not data.get("data"): raise ValueError("Invalid OKX response")
         return str(float(data["data"][0]["last"]))
-
 
 class MEXCExchange(BaseExchange):
     name = "MEXC"
     base_urls = ["https://api.mexc.com"]
-
-    def normalize_symbol(self, base: str, quote: str) -> str:
-        return f"{base}{quote}"
-
-    def get_endpoint(self, symbol: str) -> str:
-        return f"/api/v3/ticker/price?symbol={symbol}"
-
-    def parse_price(self, data: dict) -> str:
-        return str(float(data["price"]))
-
+    def normalize_symbol(self, base: str, quote: str) -> str: return f"{base}{quote}"
+    def get_endpoint(self, symbol: str) -> str: return f"/api/v3/ticker/price?symbol={symbol}"
+    def parse_price(self, data: dict) -> str: return str(float(data["price"]))
 
 class PionexExchange(BaseExchange):
     """v2.0: Fixed endpoint and parse logic based on Adapter Pattern."""
     name = "Pionex"
     base_urls = ["https://api.pionex.com"]
-
-    def normalize_symbol(self, base: str, quote: str) -> str:
-        return f"{base}_{quote}"
-
-    def get_endpoint(self, symbol: str) -> str:
-        return f"/api/v1/market/tickers?symbol={symbol}"
-
+    def normalize_symbol(self, base: str, quote: str) -> str: return f"{base}_{quote}"
+    def get_endpoint(self, symbol: str) -> str: return f"/api/v1/market/tickers?symbol={symbol}"
     def parse_price(self, data: dict) -> str:
-        if not data.get("result", False):
-            raise ValueError("not_listed")
+        if not data.get("result", False): raise ValueError("not_listed")
         tickers = data.get("data", {}).get("tickers", [])
-        if not tickers:
-            raise ValueError("not_listed")
-        try:
-            return str(float(tickers[0]["close"]))
-        except KeyError:
-            raise ValueError("API structure changed: missing 'close' key")
-
+        if not tickers: raise ValueError("not_listed")
+        try: return str(float(tickers[0]["close"]))
+        except KeyError: raise ValueError("parse_error")
 
 class BybitExchange(BaseExchange):
     """v2.0: Added Bybit Exchange Support."""
     name = "Bybit"
     base_urls = ["https://api.bybit.com"]
-
-    def normalize_symbol(self, base: str, quote: str) -> str:
-        return f"{base}{quote}"
-
-    def get_endpoint(self, symbol: str) -> str:
-        return f"/v5/market/tickers?category=spot&symbol={symbol}"
-
+    def normalize_symbol(self, base: str, quote: str) -> str: return f"{base}{quote}"
+    def get_endpoint(self, symbol: str) -> str: return f"/v5/market/tickers?category=spot&symbol={symbol}"
     def parse_price(self, data: dict) -> str:
         ret_code = data.get("retCode")
-        if ret_code in (10001, 10002):
-            raise ValueError("not_listed")
-        if ret_code != 0:
-            raise ValueError(f"Bybit API Error: {data.get('retMsg')}")
-        
+        if ret_code in (10001, 10002): raise ValueError("not_listed")
+        if ret_code != 0: raise ValueError("parse_error")
         list_data = data.get("result", {}).get("list", [])
-        if not list_data:
-            raise ValueError("not_listed")
-            
+        if not list_data: raise ValueError("not_listed")
         return str(float(list_data[0]["lastPrice"]))
 
-
 class CryptoFetcher:
-    """Orchestrates API requests across multiple exchanges using ThreadPoolExecutor."""
-    
     EXCHANGE_MAP = {
-        "Binance": BinanceExchange,
-        "OKX": OKXExchange,
-        "MEXC": MEXCExchange,
-        "Pionex": PionexExchange,
-        "Bybit": BybitExchange
+        "Binance": BinanceExchange, "OKX": OKXExchange,
+        "MEXC": MEXCExchange, "Pionex": PionexExchange, "Bybit": BybitExchange
     }
 
     def __init__(self, exchange_names: List[str], max_workers: int = 5):
-        self.exchanges = []
-        for name in exchange_names:
-            if name in self.EXCHANGE_MAP:
-                self.exchanges.append(self.EXCHANGE_MAP[name]())
-            else:
-                print(f"Warning: Exchange '{name}' is not supported. Skipping.", file=sys.stderr)
+        self.exchanges = [self.EXCHANGE_MAP[name]() for name in exchange_names if name in self.EXCHANGE_MAP]
         self.max_workers = max_workers
 
     def fetch_all(self, bases: List[str], quotes: List[str], verbose: bool) -> List[CryptoResult]:
@@ -296,44 +326,48 @@ class CryptoFetcher:
         tasks = [(ex, b, q) for ex in self.exchanges for b in bases for q in quotes]
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            future_to_task = {
-                executor.submit(ex.fetch_price, b, q, verbose): (ex.name, b, q) 
-                for ex, b, q in tasks
-            }
-            
+            future_to_task = {executor.submit(ex.fetch_price, b, q, verbose): (ex.name, b, q) for ex, b, q in tasks}
             for future in concurrent.futures.as_completed(future_to_task):
-                try:
-                    results.append(future.result())
-                except Exception as exc:
-                    name, b, q = future_to_task[future]
-                    if verbose:
-                        print(f"[ERROR] Unhandled exception for {name} {b}/{q}: {exc}", file=sys.stderr)
-                    results.append(CryptoResult(exchange=name, base_coin=b, quote_coin=q, symbol=f"{b}/{q}", status="error"))
-                    
-        results.sort(key=lambda x: (x.base_coin, x.quote_coin, x.exchange))
+                try: results.append(future.result())
+                except Exception: pass
         return results
 
-
+# ==========================================
+# 4. CLI Controller
+# ==========================================
 class CryptoCheckCLI:
     def __init__(self):
         self.parser = self._build_parser()
         self.spread_analyzer = SpreadAnalyzer()
-        self.csv_logger = CSVLogger()
+        self.logger: Optional[BaseLogger] = None
+        self.alert_manager = None
 
     def _build_parser(self) -> argparse.ArgumentParser:
         parser = argparse.ArgumentParser(description="Fetch real-time crypto prices concurrently.")
-        parser.add_argument("-b", "--base", type=str, default="BTC,ETH,BNB,TRUMP", help="Base coins (comma-separated)")
-        parser.add_argument("-q", "--quote", type=str, default="USDT,USDC", help="Quote coins (comma-separated)")
-        # Bybit is intentionally excluded from the default list per PRD
-        parser.add_argument("-e", "--exchange", type=str, default="Binance,OKX,MEXC,Pionex", help="Exchanges (comma-separated)")
-        parser.add_argument("-o", "--output", choices=["table", "json", "csv"], default="table", help="Output format")
-        parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging")
+        parser.add_argument("-b", "--base", type=str, default="BTC,ETH,BNB,TRUMP")
+        parser.add_argument("-q", "--quote", type=str, default="USDT,USDC")
+        parser.add_argument("-e", "--exchange", type=str, default="Binance,OKX,MEXC,Pionex")
+        parser.add_argument("-o", "--output", choices=["table", "json", "csv"], default="table")
+        parser.add_argument("-v", "--verbose", action="store_true")
         
-        # v2.0 New Arguments
-        parser.add_argument("-w", "--watch", action="store_true", help="Enable continuous monitoring mode")
-        parser.add_argument("-i", "--interval", type=int, default=10, help="Polling interval in seconds (min: 1)")
-        parser.add_argument("--log-file", type=str, help="Path to CSV log file (only active in watch mode)")
+        # v2.0 Arguments
+        parser.add_argument("-w", "--watch", action="store_true")
+        parser.add_argument("-i", "--interval", type=int, default=10)
+        parser.add_argument("--tui", action="store_true")
+        parser.add_argument("--db", type=str, help="SQLite connection string (e.g., sqlite:///prices.db)")
+        parser.add_argument("--log-file", type=str, help="Path to CSV log file")
+        parser.add_argument("--alert", type=float, help="Price threshold for desktop notifications")
+        parser.add_argument("--sort", choices=["symbol", "latency", "spread"], default="symbol")
         return parser
+
+    def _sort_results(self, results: List[CryptoResult], sort_by: str):
+        if sort_by == "latency":
+            results.sort(key=lambda x: x.latency_ms)
+        elif sort_by == "spread":
+            # Group by pair first, spread logic is handled in summary block
+            results.sort(key=lambda x: (x.base_coin, x.quote_coin, x.exchange))
+        else: # symbol
+            results.sort(key=lambda x: (x.base_coin, x.quote_coin, x.exchange))
 
     def format_output(self, results: List[CryptoResult], fmt: str, is_watch: bool):
         total = len(results)
@@ -343,25 +377,15 @@ class CryptoCheckCLI:
 
         if fmt == "json":
             output = {
-                "summary": {
-                    "total": total, "succeeded": succeeded, "failed": failed,
-                    "spreads": [asdict(s) for s in spreads]
-                },
+                "summary": {"total": total, "succeeded": succeeded, "failed": failed, "spreads": [asdict(s) for s in spreads]},
                 "results": [asdict(r) for r in results]
             }
-            # JSONL format for watch mode
-            if is_watch:
-                print(json.dumps(output, ensure_ascii=False))
-            else:
-                print(json.dumps(output, indent=2, ensure_ascii=False))
+            print(json.dumps(output, ensure_ascii=False) if is_watch else json.dumps(output, indent=2, ensure_ascii=False))
 
         elif fmt == "csv":
             writer = csv.writer(sys.stdout)
-            # Only print header once if not in watch mode
-            if not is_watch:
-                writer.writerow(["exchange", "base_coin", "quote_coin", "symbol", "price", "status", "latency_ms"])
-            for r in results:
-                writer.writerow([r.exchange, r.base_coin, r.quote_coin, r.symbol, r.price, r.status, r.latency_ms])
+            if not is_watch: writer.writerow(["exchange", "base_coin", "quote_coin", "symbol", "price", "status", "latency_ms"])
+            for r in results: writer.writerow([r.exchange, r.base_coin, r.quote_coin, r.symbol, r.price, r.status, r.latency_ms])
 
         else:  # table
             if is_watch:
@@ -374,21 +398,16 @@ class CryptoCheckCLI:
             for r in results:
                 pair = f"{r.base_coin}/{r.quote_coin}"
                 if r.status == "ok":
-                    status_str = f"{Fore.GREEN}✓ ok{Style.RESET_ALL}"
-                    price_str = f"{Fore.CYAN}{r.price}{Style.RESET_ALL}"
+                    status_str, price_str = f"{Fore.GREEN}✓ ok{Style.RESET_ALL}", f"{Fore.CYAN}{r.price}{Style.RESET_ALL}"
                 elif r.status == "not_listed":
-                    status_str = f"{Fore.YELLOW}⚠ not_listed{Style.RESET_ALL}"
-                    price_str = r.price
+                    status_str, price_str = f"{Fore.YELLOW}⚠ not_listed{Style.RESET_ALL}", r.price
                 else:
-                    status_str = f"{Fore.RED}✗ {r.status}{Style.RESET_ALL}"
-                    price_str = r.price
+                    status_str, price_str = f"{Fore.RED}✗ {r.status}{Style.RESET_ALL}", r.price
 
                 latency_str = f"{r.latency_ms}ms" if r.latency_ms > 0 else "—"
                 print(f"{r.exchange:<12}{pair:<12}{r.symbol:<14}{price_str:<23}{latency_str:<10}{status_str}")
             
-            print(f"\nTotal: {total} pairs checked | {Fore.GREEN}Success: {succeeded}{Style.RESET_ALL} | {Fore.RED}Failed/Not Listed: {failed}{Style.RESET_ALL}")
-            
-            # Print Spread Summary
+            print(f"\nTotal: {total} pairs checked | {Fore.GREEN}Success: {succeeded}{Style.RESET_ALL} | {Fore.RED}Failed: {failed}{Style.RESET_ALL}")
             print(self.spread_analyzer.format_summary(spreads))
 
         return failed, succeeded
@@ -396,42 +415,51 @@ class CryptoCheckCLI:
     def run(self):
         args = self.parser.parse_args()
         
-        # Validation: Interval
+        # Fail-fast validations
         if args.watch and args.interval < 1:
             print("error: argument -i/--interval: minimum value is 1", file=sys.stderr)
             sys.exit(2)
-
-        # Validation: Log file directory (Fail-fast)
-        if args.watch and args.log_file:
-            log_dir = os.path.dirname(args.log_file)
-            if log_dir and not os.path.exists(log_dir):
-                print(f"error: Log directory '{log_dir}' does not exist.", file=sys.stderr)
-                sys.exit(2)
 
         bases = [b.strip().upper() for b in args.base.split(",") if b.strip()]
         quotes = [q.strip().upper() for q in args.quote.split(",") if q.strip()]
         exchanges = [e.strip() for e in args.exchange.split(",") if e.strip()]
 
-        valid_exchanges = CryptoFetcher.EXCHANGE_MAP.keys()
-        invalid_exchanges = [e for e in exchanges if e not in valid_exchanges]
+        invalid_exchanges = [e for e in exchanges if e not in CryptoFetcher.EXCHANGE_MAP]
         if invalid_exchanges:
-            print(f"Error: invalid choice: {', '.join(invalid_exchanges)}. Available: {', '.join(valid_exchanges)}", file=sys.stderr)
+            print(f"Error: invalid choice: {', '.join(invalid_exchanges)}", file=sys.stderr)
             sys.exit(2)
 
         fetcher = CryptoFetcher(exchange_names=exchanges, max_workers=5)
 
-        # Initialize CSV Logger if needed
-        if args.watch and args.log_file:
-            self.csv_logger.open(args.log_file)
+        # TUI Mode (Overrides standard CLI loop)
+        if args.tui:
+            TextualUI.run_dashboard(fetcher, bases, quotes, args.interval)
+            sys.exit(0)
 
+        # Initialize Extensions
+        if args.alert is not None:
+            self.alert_manager = AlertManager()
+
+        if args.db:
+            self.logger = SQLiteLogger()
+            self.logger.open(args.db)
+        elif args.log_file:
+            self.logger = CSVLogger()
+            self.logger.open(args.log_file)
+
+        # Main Event Loop
         try:
             while True:
                 results = fetcher.fetch_all(bases, quotes, args.verbose)
+                self._sort_results(results, args.sort)
+                
                 failed, succeeded = self.format_output(results, args.output, args.watch)
                 
-                if args.watch and args.log_file:
-                    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    self.csv_logger.append_results(results, timestamp)
+                if self.logger:
+                    self.logger.append_results(results, datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                
+                if self.alert_manager:
+                    self.alert_manager.check_and_notify(results, args.alert)
 
                 if not args.watch:
                     break
@@ -441,13 +469,11 @@ class CryptoCheckCLI:
         except KeyboardInterrupt:
             print(f"\n{Fore.YELLOW}[Info] Monitoring stopped by user.{Style.RESET_ALL}")
         finally:
-            self.csv_logger.close()
+            if self.logger:
+                self.logger.close()
 
-        # Exit code logic
-        if failed > 0 and succeeded == 0:
-            sys.exit(1)
-        elif failed > 0:
-            sys.exit(1)
+        if failed > 0 and succeeded == 0: sys.exit(1)
+        elif failed > 0: sys.exit(1)
         sys.exit(0)
 
 if __name__ == "__main__":
