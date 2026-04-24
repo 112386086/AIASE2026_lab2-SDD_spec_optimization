@@ -42,7 +42,7 @@ python main.py -b BTC -q USDC -e OKX -w -i 5 --alert 67000
 ```
 *(當 OKX 的 BTC/USDC 價格跌破 67000 時，觸發如下通知)*
 
-![Desktop Alert](image.png)
+![Desktop Alert](D:\AIASE\hw2-implementation-of-sdd-specification-optimization-112386086\price_notification.png)
 
 ## 6. 環境需求與執行方式
 
