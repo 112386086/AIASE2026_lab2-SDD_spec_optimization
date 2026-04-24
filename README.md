@@ -3,7 +3,7 @@
 * CryptoCheck CLI - 跨交易所加密貨幣即時報價工具
 
 ## 1. 專案簡介
-CryptoCheck CLI 是一個輕量級的終端機工具，允許使用者同時向多個加密貨幣交易所（Binance, OKX, MEXC, Pionex, Bybit）發起併發請求，即時比對特定交易對的最新價格與流動性狀態。v2.0 版本更進一步引入了持續監控、價差分析、資料庫儲存與桌面通知等進階功能。
+CryptoCheck CLI 是一個輕量級的終端機工具，允許使用者同時向多個加密貨幣交易所（Binance, OKX, MEXC, Pionex, Bybit）發起併發請求，即時比對特定交易對的最新價格與流動性狀態。v2.0 版本進一步引入了持續監控、價差分析、資料庫儲存與桌面通知等進階功能。
 
 ## 2. 核心功能
 * **多交易所併發查詢**：極大化網路請求效率，快速獲取報價。
@@ -42,7 +42,7 @@ python main.py -b BTC -q USDC -e OKX -w -i 5 --alert 67000
 ```
 *(當 OKX 的 BTC/USDC 價格跌破 67000 時，觸發如下通知)*
 
-![Desktop Alert](D:\AIASE\hw2-implementation-of-sdd-specification-optimization-112386086\price_notification.png)
+![Desktop Alert](price_notification.png)
 
 ## 6. 環境需求與執行方式
 
