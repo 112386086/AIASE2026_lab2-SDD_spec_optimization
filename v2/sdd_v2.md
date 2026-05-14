@@ -1,10 +1,21 @@
+**Technical Discovery: before finished Software Design Document (SDD)**
+- [ ] 有哪些現成的開源工具或服務做了類似的事？
+- [ ] 應該用哪些套件？版本相容性如何？
+- [ ] 資料是透過 REST API、WebSocket、還是 HTML 爬取？
+- [ ] 回傳的是 JSON、XML、還是需要解析 HTML？
+- [ ] 需要 API Key 嗎？有無速率限制（Rate Limit）？
+- [ ] 有無 SQL Injection、敏感資料外洩、IP 封鎖等風險？
+- [ ] 爬蟲是否違反 ToS (Terms of Service)？資料使用是否合規？
+- [ ] 目標環境是本地、Docker、還是雲端？
+
+
 # Software Design Document (SDD) - CryptoCheck CLI
 
 ## 1. 專案概覽（Project Overview）
 
 *   **程式名稱：** CryptoCheck CLI (`main.py`)
 *   **版本：** v2.0
-*   **一句話描述（Elevator Pitch）：** 一款基於 Python 的輕量級命令列工具，透過併發請求（Concurrent Requests）與智慧容錯機制，即時從 Binance、MEXC、OKX、Pionex, Bybit 獲取 BTC, ETH, BNB, TRUMP 等加密貨幣對 USDT/USDC 的最新報價。
+*   **一句話描述（Elevator Pitch）：** 一款基於 Python 的輕量級命令列工具，透過併發請求（Concurrent Requests）與智慧容錯機制，即時從 Binance、MEXC、OKX、Pionex 獲取 BTC, ETH, BNB, TRUMP 等加密貨幣對 USDT/USDC 的最新報價。
 *   **目標使用者：**
     *   **加密貨幣投資者：** 需快速、跨交易所比對特定交易對（包含迷因幣）最新價格與流動性狀態的使用者。
     *   **學生/初學者：** 作為學習 Python 物件導向設計（OOP）、REST API 串接、併發處理（`ThreadPoolExecutor`）與 CLI 架構設計的優良入門專案。
@@ -12,7 +23,6 @@
 *   **技術堆疊與規模：**
     *   **CLI 框架：** `argparse`
     *   **程式碼規模：** 約 200–500 行
-
 *   **Architectural & Extensibility Design：**
     1.  **多型與標準化 (Polymorphism & Normalization)：** 實作抽象基礎類別 `BaseExchange`，強制子類別實作 `normalize_symbol(base, quote)` 方法。例如將 `BTC` 與 `USDT` 轉換為 Binance 的 `BTCUSDT`、OKX 的 `BTC-USDT` 或 MEXC 的 `BTC_USDT`。
     2.  **High Availability & Fallback：** 針對公開 REST API 實作 Base URL 切換機制（例如 Binance 的 `api.binance.com`, `api1.binance.com`）。當主節點 Timeout 時，自動重試備用節點。
@@ -26,7 +36,6 @@
 Command-line interface follows standard POSIX conventions.
 
 ### `python main.py [options]`
-**
 | 參數 (短/長) | 型別 | 預設值 | 說明 | 範例 |
 |---|---|---|---|---|
 | `-b`, `--base` | String | `BTC,ETH,BNB,TRUMP` | 欲查詢的基礎幣種（Base Coin），以逗號分隔 | `-b BTC,SOL,TRUMP` |
@@ -39,7 +48,7 @@ Command-line interface follows standard POSIX conventions.
 | `-i`, `--interval`| Integer | 10 | Polling interval in daemon mode, only valid at when -watch is active, 為避免觸發交易所 API 速率限制，系統強制最低下限為 1 秒。| `-i 15`|
 | `--tui` | Flag | `False` | 啟用基於 `textual` 的終端機圖形化使用者介面（Terminal UI），提供動態互動式儀表板 | `--tui` |
 | `--db` | String | None | 指定 SQLite 資料庫的連線字串或檔案路徑，啟用關聯式資料庫持久化儲存（取代單純的 CSV 寫入） | `--db sqlite:///prices.db` |
-| `--alert`| Float | None | 桌面通知閥值（Threshold）：當查詢的任一交易對價格**低於**此設定值時，觸發系統桌面通知（最多觸發 5 次） | `-b BTC --alert 65000.0` |
+| `--alert`| Float | None | 桌面通知Threshold：當查詢的任一交易對價格**低於**此設定值時，觸發系統桌面通知（最多觸發 5 次） | `-b BTC --alert 65000.0` |
 | `--sort` | String | `symbol`| 排序策略切換：可選 `symbol` (依幣種), `latency` (依延遲), `spread` (依價差大小) | `--sort latency` |
 
 ---
@@ -71,6 +80,9 @@ Used to encapsulate cross-exchange spread analysis results.
 | `min_price` | Float | 最低價格 |
 | `abs_spread` | Float | 絕對價差 (max - min) |
 | `rel_spread_pct`| Float | 相對價差百分比 ((abs / min) * 100) |
+
+**JSON 輸出結構規範:**
+當使用 `-o json` 時，根節點必須包含 `summary` 與 `results`。`summary` 需精確包含 `total`, `succeeded`, `warnings` (對應 not_listed), `failed` 以及 `spreads` 陣列。在 `--watch` 模式下，必須採用 **JSON Lines (JSONL)** 格式，單行輸出並強制 Flush stdout。
 
 ---
 
@@ -184,7 +196,7 @@ classDiagram
 >    - **Table 格式:** 每次輪詢前，應利用跨平台清空指令（如 `os.system('cls' if os.name == 'nt' else 'clear')`）或 ANSI Escape Codes 重置終端機游標，以減輕（mitigate）畫面閃爍（Flickering）並避免輸出過度冗長。
 >    - **JSON 格式:** 若在監控模式下持續輸出 JSON，應採用 **JSON Lines (JSONL)** 格式（即每行一個獨立的 JSON 物件），而非破壞標準 JSON 的陣列結構，以利後續資料流（Data Stream）的解析與追加（Append）。
 >    - **CSV 格式:** 採追加模式（Append Mode），且僅在檔案初始化或首次輸出時寫入標頭列（Header Row）。
-> 3. **Idempotent I/O Operations:** 針對 `--log-file` 的 CSV 寫入，需具備冪等性（Idempotence）的標頭寫入邏輯——僅在檔案不存在或大小為 0 時寫入 Header，後續皆採 Append 模式。若目標目錄不存在，應遵循 Fail-fast 原則於啟動前拒絕執行。
+> 3. **Idempotent I/O Operations & Fail-fast:** 針對 `--log-file` 與 `--db` 的寫入，需具備冪等性（Idempotence）的標頭寫入邏輯，僅在檔案不存在或大小為 0 時寫入 Header，後續皆採 Append 模式。**此外，系統必須在啟動階段（CLI 參數解析後）立即執行 Directory Pre-check。若目標路徑的父目錄不存在，應遵循 Fail-fast 原則，於終端機輸出錯誤提示並以退出碼 `2` 拒絕啟動。**
 
 > **系統延伸擴充 (System Extensions):**
 > 1. **資料庫抽離 (DB Upgrade):** 引入 `BaseLogger` 介面，實作 `SQLiteLogger`。使用者可透過 `--db` 參數無縫切換儲存媒介，而不影響主迴圈邏輯。
@@ -287,6 +299,14 @@ sequenceDiagram
 | **監控中觸發速率限制** | `--watch` 模式下因長時間輪詢導致 HTTP 429 | 嚴格遵守 `max_workers` 限制。單次任務標記為 `rate_limited`，主迴圈不崩潰，並於下一個 interval 繼續嘗試。 | `rate_limited` | 0 (迴圈持續運行) |
 | **延伸套件缺失** | 使用者加上 `--tui` 或 `--alert` 參數，但環境中未安裝 `textual` 或 `plyer` | 捕捉 `ImportError` 或 `ModuleNotFoundError`，攔截 Traceback，提示使用者安裝對應套件。 | N/A | 2 (CLI 錯誤) |
 
+> **[補充] Exit Code & Failure Definition:**
+> *   **Success (`ok`)**: 成功取得報價。
+> *   **Warning (`not_listed`)**: 幣種未上架，屬於預期內的業務邏輯，**不計入系統失敗 (Failed)**。
+> *   **Failed (`timeout`, `error`, `parse_error`)**: 網路或解析異常，計入系統失敗。
+> *   **Exit Code 邏輯**: 
+>     *   `0`: 全部 `Success` 或 `Warning`（無任何 `Failed`）。
+>     *   `1`: 發生 Partial Failure（部分 `Failed`）或全部 `Failed`。
+>     *   `2`: CLI 參數錯誤或目錄不存在（Fail-fast 攔截）。
 
 ---
 
@@ -302,6 +322,8 @@ sequenceDiagram
 | 6 | **監控模式非法間隔** | `python main.py -w --interval 0.5` | 終端機顯示錯誤提示：`error: argument -i/--interval: minimum value is 1`。 | 退出碼 `2`，程式在發送任何網路請求前終止。 |
 | 7 | **監控模式優雅中斷** | `python main.py -w -i 5` (執行後按 `Ctrl+C`) | 畫面刷新至少一次後，捕捉到中斷訊號，印出 `Monitoring stopped by user.` 並返回命令提示字元。 | 退出碼 `0`，無 `KeyboardInterrupt` 錯誤堆疊印出。 |
 | 8 | **TUI 套件缺失防呆** | 在未安裝 textual 的環境執行 `python main.py --tui` | 終端機顯示錯誤提示：`Missing dependency. Please install textual to use TUI mode.` | 退出碼 `2`，程式安全終止，無 Traceback。 |
+| 9 | **API 解析錯誤測試 (Parse Error)** | *(模擬測試)* 暫時將 `BinanceExchange.parse_price` 中的 `data["price"]` 改為 `data["wrong_key"]` 後執行 `python main.py -e Binance` | 表格中狀態顯示為 `✗ parse_error`，且底部統計顯示 `Failed: 4`。 | 捕捉到 `KeyError`，最終退出碼為 `1`。 |
+| 10 | Directory Pre-Check Failed | `python main.py --watch --log-file /fake_dir/prices.csv` | 終端機顯示錯誤提示：Error: The directory '/fake_dir' for log file does not exist. | 立即終止，退出碼 `2`，不產生 Python Traceback。
 
 ## 7. Backward Compatibility
 
@@ -309,7 +331,7 @@ sequenceDiagram
 
 | v1.0 指令 | v2.0 行為 | 是否相容 |
 |---|---|---|
-| `python main.py` | 行為不變, Bybit 不出現在預設查詢清單中 | ✅ 完全相容 |
+| `python main.py` | 行為不變,Bybit 不出現在預設查詢清單中 | ✅ 完全相容 |
 | `python main.py -o json \| jq '.results[0].price'` | v2.0會在'summary'欄位新增'spreads'屬性，但指令只存取'results'欄位 | ✅ 完全相容 |
 | `python main.py -o csv` | 輸出格式不變 | ✅ 完全相容 |
 |`python main.py -e FakeDEX` | exit code=2(same as v1.0) |✅ 完全相容 |

@@ -285,7 +285,6 @@ class MEXCExchange(BaseExchange):
     def parse_price(self, data: dict) -> str: return str(float(data["price"]))
 
 class PionexExchange(BaseExchange):
-    """v2.0: Fixed endpoint and parse logic based on Adapter Pattern."""
     name = "Pionex"
     base_urls = ["https://api.pionex.com"]
     def normalize_symbol(self, base: str, quote: str) -> str: return f"{base}_{quote}"
@@ -298,7 +297,6 @@ class PionexExchange(BaseExchange):
         except KeyError: raise ValueError("parse_error")
 
 class BybitExchange(BaseExchange):
-    """v2.0: Added Bybit Exchange Support."""
     name = "Bybit"
     base_urls = ["https://api.bybit.com"]
     def normalize_symbol(self, base: str, quote: str) -> str: return f"{base}{quote}"
@@ -350,7 +348,6 @@ class CryptoCheckCLI:
         parser.add_argument("-o", "--output", choices=["table", "json", "csv"], default="table")
         parser.add_argument("-v", "--verbose", action="store_true")
         
-        # v2.0 Arguments
         parser.add_argument("-w", "--watch", action="store_true")
         parser.add_argument("-i", "--interval", type=int, default=10)
         parser.add_argument("--tui", action="store_true")
@@ -364,23 +361,36 @@ class CryptoCheckCLI:
         if sort_by == "latency":
             results.sort(key=lambda x: x.latency_ms)
         elif sort_by == "spread":
-            # Group by pair first, spread logic is handled in summary block
             results.sort(key=lambda x: (x.base_coin, x.quote_coin, x.exchange))
         else: # symbol
             results.sort(key=lambda x: (x.base_coin, x.quote_coin, x.exchange))
 
     def format_output(self, results: List[CryptoResult], fmt: str, is_watch: bool):
         total = len(results)
+        
+        # [修正 1] 精確定義狀態：ok 是成功，not_listed 是警告，其他才是真正的失敗
         succeeded = sum(1 for r in results if r.status == "ok")
-        failed = total - succeeded
+        warnings = sum(1 for r in results if r.status == "not_listed")
+        failed = total - succeeded - warnings
+        
         spreads = self.spread_analyzer.analyze_spreads(results)
 
         if fmt == "json":
             output = {
-                "summary": {"total": total, "succeeded": succeeded, "failed": failed, "spreads": [asdict(s) for s in spreads]},
+                "summary": {
+                    "total": total, 
+                    "succeeded": succeeded, 
+                    "warnings": warnings, 
+                    "failed": failed, 
+                    "spreads": [asdict(s) for s in spreads]
+                },
                 "results": [asdict(r) for r in results]
             }
-            print(json.dumps(output, ensure_ascii=False) if is_watch else json.dumps(output, indent=2, ensure_ascii=False))
+            # [修正 2] JSONL 實作：確保單行輸出並強制 Flush 緩衝區
+            if is_watch:
+                print(json.dumps(output, ensure_ascii=False), flush=True)
+            else:
+                print(json.dumps(output, indent=2, ensure_ascii=False))
 
         elif fmt == "csv":
             writer = csv.writer(sys.stdout)
@@ -407,7 +417,8 @@ class CryptoCheckCLI:
                 latency_str = f"{r.latency_ms}ms" if r.latency_ms > 0 else "—"
                 print(f"{r.exchange:<12}{pair:<12}{r.symbol:<14}{price_str:<23}{latency_str:<10}{status_str}")
             
-            print(f"\nTotal: {total} pairs checked | {Fore.GREEN}Success: {succeeded}{Style.RESET_ALL} | {Fore.RED}Failed: {failed}{Style.RESET_ALL}")
+            # [修正 3] Table 模式底部的統計輸出，區分 Not Listed 與 Failed
+            print(f"\nTotal: {total} pairs checked | {Fore.GREEN}Success: {succeeded}{Style.RESET_ALL} | {Fore.YELLOW}Not Listed: {warnings}{Style.RESET_ALL} | {Fore.RED}Failed: {failed}{Style.RESET_ALL}")
             print(self.spread_analyzer.format_summary(spreads))
 
         return failed, succeeded
@@ -415,10 +426,23 @@ class CryptoCheckCLI:
     def run(self):
         args = self.parser.parse_args()
         
-        # Fail-fast validations
         if args.watch and args.interval < 1:
             print("error: argument -i/--interval: minimum value is 1", file=sys.stderr)
             sys.exit(2)
+
+        # [修正 4] Fail-fast validations: Directory Check
+        if args.log_file:
+            log_dir = os.path.dirname(args.log_file)
+            if log_dir and not os.path.exists(log_dir):
+                print(f"Error: The directory '{log_dir}' for log file does not exist.", file=sys.stderr)
+                sys.exit(2)
+                
+        if args.db and args.db.startswith("sqlite:///"):
+            db_path = args.db.replace("sqlite:///", "")
+            db_dir = os.path.dirname(db_path)
+            if db_dir and not os.path.exists(db_dir):
+                print(f"Error: The directory '{db_dir}' for SQLite DB does not exist.", file=sys.stderr)
+                sys.exit(2)
 
         bases = [b.strip().upper() for b in args.base.split(",") if b.strip()]
         quotes = [q.strip().upper() for q in args.quote.split(",") if q.strip()]
@@ -431,12 +455,10 @@ class CryptoCheckCLI:
 
         fetcher = CryptoFetcher(exchange_names=exchanges, max_workers=5)
 
-        # TUI Mode (Overrides standard CLI loop)
         if args.tui:
             TextualUI.run_dashboard(fetcher, bases, quotes, args.interval)
             sys.exit(0)
 
-        # Initialize Extensions
         if args.alert is not None:
             self.alert_manager = AlertManager()
 
@@ -447,7 +469,6 @@ class CryptoCheckCLI:
             self.logger = CSVLogger()
             self.logger.open(args.log_file)
 
-        # Main Event Loop
         try:
             while True:
                 results = fetcher.fetch_all(bases, quotes, args.verbose)
